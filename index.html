@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Shanghai Maglev — 430 km/h Simulation</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #eef2f7;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #speedometer {
+            position: absolute;
+            top: 40px;
+            right: 50px;
+            text-align: right;
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        .speed-val {
+            font-size: 84px;
+            font-weight: 200;
+            letter-spacing: -3px;
+            color: #0f172a;
+            font-variant-numeric: tabular-nums;
+            line-height: 0.9;
+        }
+
+        .speed-unit {
+            font-size: 16px;
+            font-weight: 600;
+            letter-spacing: 4px;
+            color: #64748b;
+            margin-top: 8px;
+            text-transform: uppercase;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="speedometer">
+        <div class="speed-val" id="hud-speed">430</div>
+        <div class="speed-unit">km/h</div>
+    </div>
+
+    <canvas id="simCanvas"></canvas>
+
+    <script>
+        /**
+         * SHANGHAI MAGLEV (SMT) HIGH-PERFORMANCE SIMULATION ENGINE
+         * Target Velocity: ~430 km/h (119.44 m/s)
+         * Rendering Strategy: Procedural Layered Parallax Canvas
+         */
+
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const speedHud = document.getElementById('hud-speed');
+
+        // Core Physics & Time State
+        let lastTime = performance.now();
+        let currentSpeedKmh = 430.0;
+        let elapsedSimulationTime = 0;
+
+        // Visual Geometry Scaling
+        let viewWidth = window.innerWidth;
+        let viewHeight = window.innerHeight;
+        let dpr = Math.min(window.devicePixelRatio || 1, 2); // Cap at 2x for strict 60fps budget
+
+        // Base Scale Coordinate System (Designed around 1080p height)
+        let scale = 1;
+        let horizonY = 0;
+        let trackY = 0;
+
+        /**
+         * Seamless Looping Parallax Manager
+         */
+        class BackgroundLayer {
+            constructor(speedMultiplier, renderFunc, spacing) {
+                this.speedMultiplier = speedMultiplier;
+                this.renderFunc = renderFunc;
+                this.spacing = spacing;
+                this.offset = 0;
+            }
+
+            update(deltaSeconds, worldSpeedMetersPerSec) {
+                // Convert world speed to screen pixels/sec based on layer depth
+                const pxPerSec = (worldSpeedMetersPerSec * 18 * scale) * this.speedMultiplier;
+                this.offset = (this.offset + pxPerSec * deltaSeconds) % (this.spacing * scale);
+            }
+
+            draw(ctx, width, height) {
+                const scaledSpacing = this.spacing * scale;
+                const startIdx = Math.floor(-this.offset / scaledSpacing) - 1;
+                const endIdx = Math.ceil((width - this.offset) / scaledSpacing) + 1;
+
+                ctx.save();
+                for (let i = startIdx; i <= endIdx; i++) {
+                    const xPos = this.offset + (i * scaledSpacing);
+                    ctx.save();
+                    ctx.translate(xPos, 0);
+                    this.renderFunc(ctx, scaledSpacing);
+                    ctx.restore();
+                }
+                ctx.restore();
+            }
+        }
+
+        // --- LAYER RENDERING GENERATORS ---
+
+        // Distant City Skyline (Very slow parallax)
+        const drawCityscape = (ctx) => {
+            ctx.fillStyle = '#cbd5e1';
+            const w = 400 * scale;
+            const h = horizonY;
+
+            // Architectural silhouettes
+            ctx.fillRect(20 * scale, h - 180 * scale, 60 * scale, 180 * scale);
+            ctx.fillRect(90 * scale, h - 260 * scale, 80 * scale, 260 * scale);
+            // Spire
+            ctx.beginPath();
+            ctx.moveTo(130 * scale, h - 260 * scale);
+            ctx.lineTo(130 * scale, h - 340 * scale);
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.lineWidth = 4 * scale;
+            ctx.stroke();
+
+            ctx.fillRect(190 * scale, h - 140 * scale, 110 * scale, 140 * scale);
+            ctx.fillRect(320 * scale, h - 210 * scale, 50 * scale, 210 * scale);
+        };
+
+        // Midground Tree lines & Suburbs
+        const drawMidground = (ctx) => {
+            const h = horizonY + (40 * scale);
+            ctx.fillStyle = '#94a3b8';
+
+            // Modernist transmission towers / distant sound barriers
+            ctx.beginPath();
+            ctx.moveTo(50 * scale, h);
+            ctx.lineTo(70 * scale, h - 120 * scale);
+            ctx.lineTo(90 * scale, h);
+            ctx.fill();
+
+            ctx.fillStyle = '#acc1d6';
+            ctx.fillRect(0, h - 15 * scale, 300 * scale, 15 * scale);
+        };
+
+        // High-speed Trackside Pillars and Catenary Gantries
+        const drawTrackPillars = (ctx) => {
+            const y = trackY;
+            
+            // Concrete Guideway Supporting Column
+            ctx.fillStyle = '#cbd5e1';
+            ctx.beginPath();
+            ctx.moveTo(0, viewHeight);
+            ctx.lineTo(20 * scale, y + 40 * scale);
+            ctx.lineTo(80 * scale, y + 40 * scale);
+            ctx.lineTo(100 * scale, viewHeight);
+            ctx.fill();
+
+            // Heavy shadow under track
+            ctx.fillStyle = '#64748b';
+            ctx.fillRect(10 * scale, y + 40 * scale, 80 * scale, 15 * scale);
+
+            // Power Gantry Structure
+            ctx.fillStyle = '#475569';
+            ctx.fillRect(42 * scale, y - 280 * scale, 16 * scale, 320 * scale); // Vertical pole
+            ctx.fillRect(42 * scale, y - 280 * scale, 180 * scale, 10 * scale); // Cantilever arm
+            
+            // Insulators
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(160 * scale, y - 270 * scale, 6 * scale, 40 * scale);
+        };
+
+        // Foreground Motion Blur Lines (Extreme speed sensation)
+        const drawForegroundStreaks = (ctx) => {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+            ctx.fillRect(0, viewHeight - (80 * scale), 200 * scale, 6 * scale);
+            
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+            ctx.fillRect(400 * scale, viewHeight - (140 * scale), 120 * scale, 12 * scale);
+        };
+
+
+        // Initialize Parallax Environment
+        const layers = [
+            new BackgroundLayer(0.02, drawCityscape, 400),
+            new BackgroundLayer(0.08, drawMidground, 300),
+            new BackgroundLayer(0.85, drawTrackPillars, 600),
+            new BackgroundLayer(2.40, drawForegroundStreaks, 900)
+        ];
+
+
+        /**
+         * Particle System for Aerodynamic Slipstream (Wind Displacement)
+         */
+        class AeroParticle {
+            constructor() {
+                this.reset(true);
+            }
+
+            reset(initial = false) {
+                // Position near the train nose
+                const trainX = (viewWidth * 0.48);
+                this.x = initial ? trainX - Math.random() * 600 * scale : trainX + (Math.random() * 40 * scale);
+                this.y = trackY - (20 * scale) - (Math.random() * 110 * scale);
+                
+                this.vx = -(Math.random() * 800 + 1200) * scale; // Violent backward velocity
+                this.vy = (Math.random() * 80 - 20) * scale;
+                this.length = (Math.random() * 80 + 40) * scale;
+                this.alpha = Math.random() * 0.35 + 0.05;
+                this.thickness = (Math.random() * 1.5 + 0.5) * scale;
+            }
+
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                if (this.x + this.length < 0) {
+                    this.reset();
+                }
+            }
+
+            draw(ctx) {
+                ctx.strokeStyle = `rgba(255, 255, 255, ${this.alpha})`;
+                ctx.lineWidth = this.thickness;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y);
+                ctx.lineTo(this.x + this.length, this.y - (this.vy * 0.02));
+                ctx.stroke();
+            }
+        }
+
+        let particles = [];
+
+
+        /**
+         * PROCEDURAL TRAIN GENERATOR
+         * Draws the Shanghai Maglev (SMT) Transrapid train
+         */
+        function renderTrain(ctx, time) {
+            const trainWidth = 1400 * scale;
+            const trainHeight = 145 * scale;
+            const noseX = viewWidth * 0.52; // Nose position on screen
+            const tailX = noseX - trainWidth;
+            const y = trackY - trainHeight - (6 * scale); // 6px scaled magnetic levitation gap
+
+            ctx.save();
+
+            // 1. MAGNETIC LEVITATION GLOW & GAP SHADOW
+            const levGrad = ctx.createLinearGradient(tailX, trackY, noseX, trackY);
+            levGrad.addColorStop(0, 'rgba(15, 23, 42, 0)');
+            levGrad.addColorStop(0.2, 'rgba(15, 23, 42, 0.45)');
+            levGrad.addColorStop(0.85, 'rgba(15, 23, 42, 0.5)');
+            levGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+            ctx.fillStyle = levGrad;
+            ctx.fillRect(tailX, trackY - (8 * scale), trainWidth, 12 * scale);
+
+            // Subtle Electromagnetic Inductive Blue Hue
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.15)';
+            ctx.fillRect(tailX + 100*scale, trackY - (6 * scale), trainWidth - 200*scale, 4 * scale);
+
+
+            // 2. MAIN AERODYNAMIC BODY HULL
+            ctx.beginPath();
+            ctx.moveTo(tailX, y + trainHeight);
+            ctx.lineTo(tailX, y + (trainHeight * 0.3));
+            
+            // Rear roof transition
+            ctx.bezierCurveTo(
+                tailX + (150 * scale), y, 
+                tailX + (300 * scale), y, 
+                tailX + (400 * scale), y
+            );
+
+            // Flat cabin roof
+            ctx.lineTo(noseX - (380 * scale), y);
+
+            // Transrapid Iconic Swept Nose Cone
+            ctx.bezierCurveTo(
+                noseX - (180 * scale), y,
+                noseX - (40 * scale), y + (trainHeight * 0.45),
+                noseX, y + (trainHeight * 0.78)
+            );
+
+            // Lower nose undercut
+            ctx.bezierCurveTo(
+                noseX - (20 * scale), y + trainHeight,
+                noseX - (100 * scale), y + trainHeight,
+                noseX - (250 * scale), y + trainHeight
+            );
+
+            ctx.closePath();
+
+            // Multi-stop livery metallic gradient
+            const hullGrad = ctx.createLinearGradient(0, y, 0, y + trainHeight);
+            hullGrad.addColorStop(0, '#ffffff');
+            hullGrad.addColorStop(0.45, '#f1f5f9');
+            hullGrad.addColorStop(0.75, '#cbd5e1');
+            hullGrad.addColorStop(1, '#94a3b8');
+            ctx.fillStyle = hullGrad;
+            ctx.fill();
+
+
+            // 3. SHANGHAI MAGLEV LIVERY STRIPES (Teal & Gold)
+            ctx.save();
+            ctx.clip(); // Clip everything to the aerodynamic hull shape
+
+            // Central Dark Band (Window housing)
+            ctx.fillStyle = '#0f172a';
+            ctx.beginPath();
+            ctx.moveTo(tailX, y + (36 * scale));
+            ctx.lineTo(noseX - (150 * scale), y + (36 * scale));
+            ctx.quadraticCurveTo(noseX - (60 * scale), y + (40 * scale), noseX - (25 * scale), y + (trainHeight * 0.72));
+            ctx.lineTo(noseX - (40 * scale), y + (trainHeight * 0.78));
+            ctx.quadraticCurveTo(noseX - (80 * scale), y + (65 * scale), noseX - (180 * scale), y + (68 * scale));
+            ctx.lineTo(tailX, y + (68 * scale));
+            ctx.fill();
+
+            // Iconic Orange/Gold Accent Stripe
+            ctx.fillStyle = '#d97706';
+            ctx.beginPath();
+            ctx.moveTo(tailX, y + (68 * scale));
+            ctx.lineTo(noseX - (180 * scale), y + (68 * scale));
+            ctx.quadraticCurveTo(noseX - (80 * scale), y + (66 * scale), noseX - (35 * scale), y + (trainHeight * 0.78));
+            ctx.lineTo(noseX - (45 * scale), y + (trainHeight * 0.82));
+            ctx.quadraticCurveTo(noseX - (90 * scale), y + (74 * scale), noseX - (180 * scale), y + (74 * scale));
+            ctx.lineTo(tailX, y + (74 * scale));
+            ctx.fill();
+
+            // Teal/Cyan Lower Stripe
+            ctx.fillStyle = '#0284c7';
+            ctx.fillRect(tailX, y + (74 * scale), trainWidth, 6 * scale);
+
+
+            // 4. PASSENGER WINDOWS
+            ctx.fillStyle = '#334155';
+            const winWidth = 32 * scale;
+            const winHeight = 18 * scale;
+            const winPitch = 52 * scale;
+            const startWinX = tailX + (40 * scale);
+            const endWinX = noseX - (240 * scale);
+
+            for (let wx = startWinX; wx < endWinX; wx += winPitch) {
+                // Glass reflection fake
+                ctx.fillStyle = '#1e293b';
+                ctx.beginPath();
+                ctx.roundRect(wx, y + (42 * scale), winWidth, winHeight, 4 * scale);
+                ctx.fill();
+
+                // Specular highlight on glass
+                ctx.fillStyle = 'rgba(255,255,255,0.15)';
+                ctx.fillRect(wx + 2*scale, y + (44 * scale), winWidth - 12*scale, winHeight * 0.4);
+            }
+
+            // Cockpit Bridge Window (Sleek wrapped glass)
+            ctx.fillStyle = '#020617';
+            ctx.beginPath();
+            ctx.moveTo(noseX - (210 * scale), y + (37 * scale));
+            ctx.lineTo(noseX - (130 * scale), y + (38 * scale));
+            ctx.quadraticCurveTo(noseX - (75 * scale), y + (42 * scale), noseX - (45 * scale), y + (trainHeight * 0.65));
+            ctx.lineTo(noseX - (65 * scale), y + (trainHeight * 0.64));
+            ctx.quadraticCurveTo(noseX - (95 * scale), y + (52 * scale), noseX - (150 * scale), y + (54 * scale));
+            ctx.lineTo(noseX - (210 * scale), y + (54 * scale));
+            ctx.fill();
+
+            ctx.restore(); // Remove hull clip
+
+
+            // 5. UNDER-CARRIAGE LEVITATION ARMS (Wraps around guideway)
+            ctx.fillStyle = '#475569';
+            ctx.beginPath();
+            ctx.moveTo(tailX, y + trainHeight - (10 * scale));
+            ctx.lineTo(noseX - (140 * scale), y + trainHeight - (10 * scale));
+            ctx.lineTo(noseX - (200 * scale), y + trainHeight + (25 * scale));
+            ctx.lineTo(tailX, y + trainHeight + (25 * scale));
+            ctx.fill();
+
+            // Undercarriage lip shadow
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(tailX, y + trainHeight + (15 * scale), trainWidth - (180 * scale), 10 * scale);
+
+            ctx.restore();
+        }
+
+        /**
+         * Render Sky & Static Backdrop
+         */
+        function renderEnvironment(ctx) {
+            // Crisp high-altitude daylight sky
+            const sky = ctx.createLinearGradient(0, 0, 0, viewHeight);
+            sky.addColorStop(0, '#bae6fd');
+            sky.addColorStop(0.4, '#e0f2fe');
+            sky.addColorStop(0.7, '#f8fafc');
+            sky.addColorStop(1, '#f1f5f9');
+            ctx.fillStyle = sky;
+            ctx.fillRect(0, 0, viewWidth, viewHeight);
+
+            // Distant hazy atmosphere at horizon
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+            ctx.fillRect(0, horizonY - (100 * scale), viewWidth, 100 * scale);
+
+            // Ground plane (Pudong flat outskirt meadows)
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(0, horizonY, viewWidth, viewHeight - horizonY);
+        }
+
+        /**
+         * Render Elevated Concrete Guideway Structure
+         */
+        function renderGuideway(ctx) {
+            const y = trackY;
+
+            // Main Concrete Beam
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(0, y, viewWidth, 42 * scale);
+
+            // Upper Specular Highlight (Sunlight hitting track edge)
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, y, viewWidth, 4 * scale);
+
+            // Deep track undercut shadow
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(0, y + (36 * scale), viewWidth, 6 * scale);
+
+            // Stator Pack / Guidance Rail (The magnetic rail teeth)
+            ctx.fillStyle = '#334155';
+            ctx.fillRect(0, y - (4 * scale), viewWidth, 8 * scale);
+            
+            // Electromagnetic Induction Rail Highlight
+            ctx.fillStyle = '#64748b';
+            ctx.fillRect(0, y - (4 * scale), viewWidth, 2 * scale);
+        }
+
+
+        /**
+         * Window Resize & Layout Scaling Handlers
+         */
+        function updateResolution() {
+            viewWidth = window.innerWidth;
+            viewHeight = window.innerHeight;
+            
+            canvas.width = viewWidth * dpr;
+            canvas.height = viewHeight * dpr;
+            ctx.scale(dpr, dpr);
+
+            // Maintain perfect visual proportions across all aspect ratios
+            scale = Math.max(0.5, Math.min(2.0, viewHeight / 900));
+            
+            horizonY = viewHeight * 0.58;
+            trackY = viewHeight * 0.76;
+
+            // Re-seed aerodynamic wind particles
+            particles = Array.from({ length: 45 }, () => new AeroParticle());
+        }
+
+        window.addEventListener('resize', updateResolution);
+        updateResolution();
+
+
+        /**
+         * CORE ENGINE LOOP
+         * Decoupled mathematical updates + Frame interpolation
+         */
+        function tick(currentTime) {
+            // Delta time calculation capped at 100ms (prevents tab-switch jump bugs)
+            const dt = Math.min((currentTime - lastTime) / 1000, 0.1);
+            lastTime = currentTime;
+            elapsedSimulationTime += dt;
+
+            // 1. MATHEMATICAL VELOCITY FLUCTUATION
+            // Multi-layered compound trigonometric wave simulates true organic friction & engine micro-adjustments
+            const waveA = Math.sin(elapsedSimulationTime * 0.35) * 2.6;
+            const waveB = Math.cos(elapsedSimulationTime * 1.10) * 0.8;
+            const waveC = Math.sin(elapsedSimulationTime * 2.80) * 0.2;
+            
+            currentSpeedKmh = 428.5 + waveA + waveB + waveC;
+            const currentSpeedMs = currentSpeedKmh / 3.6;
+
+            // Update DOM Readout (throttled visually via Math.round)
+            speedHud.textContent = Math.round(currentSpeedKmh);
+
+            // 2. SCENE UPDATE
+            for (let i = 0; i < layers.length; i++) {
+                layers[i].update(dt, currentSpeedMs);
+            }
+
+            for (let i = 0; i < particles.length; i++) {
+                particles[i].update(dt);
+            }
+
+            // 3. RENDER PHASE
+            renderEnvironment(ctx);
+
+            // Draw Parallax Far Layers
+            layers[0].draw(ctx, viewWidth, viewHeight); // City
+            layers[1].draw(ctx, viewWidth, viewHeight); // Midground
+
+            // Draw Track & Associated High-speed Structures
+            renderGuideway(ctx);
+            layers[2].draw(ctx, viewWidth, viewHeight); // Pillars/Poles
+
+            // Draw Hero Subject & Foreground FX
+            renderTrain(ctx, elapsedSimulationTime);
+
+            for (let i = 0; i < particles.length; i++) {
+                particles[i].draw(ctx);
+            }
+
+            layers[3].draw(ctx, viewWidth, viewHeight); // Foreground motion blur streaks
+
+            requestAnimationFrame(tick);
+        }
+
+        // Ignition
+        requestAnimationFrame(tick);
+
+    </script>
+</body>
+</html>
